@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DarianVille — Live City Viewer</title>
+    <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            background: #0d0f14;
+            color: #e0e6f0;
+            font-family: 'Inter', -apple-system, sans-serif;
+            height: 100dvh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        /* ── Top Bar ─────────────────────────────────────── */
+        header {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            padding: 10px 20px;
+            background: rgba(255,255,255,0.05);
+            border-bottom: 1px solid rgba(255,255,255,0.08);
+            backdrop-filter: blur(10px);
+            flex-shrink: 0;
+            z-index: 10;
+        }
+
+        .logo {
+            font-size: 1.1rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            background: linear-gradient(135deg, #60a5fa, #a78bfa);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .status-pill {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 0.72rem;
+            padding: 4px 10px;
+            border-radius: 100px;
+            border: 1px solid rgba(255,255,255,0.12);
+            background: rgba(255,255,255,0.06);
+            transition: all 0.3s ease;
+            white-space: nowrap;
+        }
+
+        .dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #6b7280;
+            flex-shrink: 0;
+            transition: background 0.3s;
+        }
+        .dot.connected  { background: #34d399; animation: pulse 2s infinite; }
+        .dot.building   { background: #fbbf24; animation: pulse 0.8s infinite; }
+        .dot.error      { background: #f87171; }
+
+        @keyframes pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.35; }
+        }
+
+        .build-time {
+            margin-left: auto;
+            font-size: 0.7rem;
+            color: #6b7280;
+        }
+
+        /* ── Model Viewer ────────────────────────────────── */
+        .viewer-wrap {
+            flex: 1;
+            position: relative;
+            overflow: hidden;
+        }
+
+        model-viewer {
+            width: 100%;
+            height: 100%;
+            background-color: #13161e;
+            --poster-color: #13161e;
+        }
+
+        /* ── Toast ───────────────────────────────────────── */
+        #toast {
+            position: fixed;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%) translateY(80px);
+            background: rgba(20, 24, 34, 0.92);
+            border: 1px solid rgba(255,255,255,0.12);
+            backdrop-filter: blur(12px);
+            padding: 10px 20px;
+            border-radius: 10px;
+            font-size: 0.82rem;
+            color: #e0e6f0;
+            transition: transform 0.35s cubic-bezier(0.34,1.56,0.64,1);
+            z-index: 100;
+            max-width: 380px;
+            text-align: center;
+        }
+        #toast.show { transform: translateX(-50%) translateY(0); }
+
+        /* ── Overlay spinner during build ────────────────── */
+        #overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(13, 15, 20, 0.7);
+            backdrop-filter: blur(4px);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 16px;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.4s;
+            z-index: 5;
+        }
+        #overlay.active { opacity: 1; pointer-events: auto; }
+
+        .spinner {
+            width: 44px;
+            height: 44px;
+            border: 3px solid rgba(255,255,255,0.1);
+            border-top-color: #60a5fa;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        .overlay-msg {
+            font-size: 0.88rem;
+            color: #94a3b8;
+            letter-spacing: 0.02em;
+        }
+    </style>
+</head>
+<body>
+
+<header>
+    <span class="logo">DarianVille</span>
+
+    <div class="status-pill" id="statusPill">
+        <div class="dot" id="dot"></div>
+        <span id="statusText">Connecting...</span>
+    </div>
+
+    <span class="build-time" id="buildTime"></span>
+</header>
+
+<div class="viewer-wrap">
+    <div id="overlay">
+        <div class="spinner"></div>
+        <div class="overlay-msg" id="overlayMsg">Building city model...</div>
+    </div>
+
+    <model-viewer
+        id="mv"
+        src="darianville.glb"
+        alt="DarianVille 3D City Model"
+        auto-rotate
+        camera-controls
+        shadow-intensity="1.2"
+        environment-image="neutral"
+        exposure="1.0"
+        tone-mapping="commerce">
+    </model-viewer>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const WS_URL = 'ws://localhost:8765';
+
+const dot        = document.getElementById('dot');
+const statusText = document.getElementById('statusText');
+const buildTime  = document.getElementById('buildTime');
+const overlay    = document.getElementById('overlay');
+const overlayMsg = document.getElementById('overlayMsg');
+const toast      = document.getElementById('toast');
+const mv         = document.getElementById('mv');
+
+let toastTimer;
+
+function showToast(msg, duration = 3500) {
+    toast.textContent = msg;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), duration);
+}
+
+function setStatus(state, text) {
+    dot.className = 'dot ' + state;
+    statusText.textContent = text;
+}
+
+function reloadModel() {
+    // Cache-bust the model-viewer src so it actually re-fetches
+    const base = 'darianville.glb';
+    mv.src = '';
+    requestAnimationFrame(() => {
+        mv.src = base + '?v=' + Date.now();
+    });
+}
+
+function connect() {
+    setStatus('', 'Connecting...');
+    const ws = new WebSocket(WS_URL);
+
+    ws.onopen = () => {
+        setStatus('connected', 'Live');
+        showToast('🟢 Connected to hot-reload server');
+    };
+
+    ws.onmessage = (e) => {
+        const msg = JSON.parse(e.data);
+        console.log('[ws]', msg);
+
+        if (msg.event === 'building') {
+            setStatus('building', 'Building...');
+            overlay.classList.add('active');
+            overlayMsg.textContent = msg.message || 'Rebuilding city model...';
+        }
+
+        if (msg.event === 'reload') {
+            setStatus('connected', 'Live');
+            overlay.classList.remove('active');
+            buildTime.textContent = `Last build: ${msg.elapsed}s`;
+            showToast(`✅ Model rebuilt in ${msg.elapsed}s — hot-reloading...`);
+            reloadModel();
+        }
+
+        if (msg.event === 'error') {
+            setStatus('error', 'Build failed');
+            overlay.classList.remove('active');
+            showToast(`❌ Build error — check watcher.py console`, 6000);
+            console.error('[build error]', msg.message);
+        }
+    };
+
+    ws.onclose = () => {
+        setStatus('error', 'Disconnected');
+        showToast('🔴 Lost connection — reconnecting in 3s...', 3000);
+        setTimeout(connect, 3000);
+    };
+
+    ws.onerror = () => {
+        ws.close();
+    };
+}
+
+connect();
+</script>
+
+</body>
+</html>
